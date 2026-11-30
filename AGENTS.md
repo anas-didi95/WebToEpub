@@ -1,69 +1,51 @@
 # WebToEpub
 
-Browser extension (Chrome + Firefox) that converts web novels/pages into EPUB. Plain JavaScript, **no bundler, no TypeScript, no transpile step**. Source lives in `plugin/` and is shipped as-is.
+Browser extension (Chrome MV3 + Firefox MV2) that converts web novels/pages into EPUB. Plain JavaScript: no bundler, no TypeScript, no transpile. Files under `plugin/` ship as-is.
 
-## Critical: there is no "build"
+## Build & lint (there is no separate build)
 
-`npm run lint` is both the build and the lint. It runs `eslint/pack.js`, which:
-1. Concatenates every `<script src>` referenced from `plugin/popup.html` into `eslint/packed.js` (for eslint to scan), and
-2. Packages the extension into `eslint/WebToEpub<version>.zip` (Chrome) and `eslint/WebToEpub<version>.version.xpi` (Firefox).
+- Run `npm install` first. Its `postinstall` copies `@zip.js/zip.js` and `dompurify` into `plugin/` (both gitignored); packaging fails without those copies.
+- `npm run lint` is the real build + lint: `eslint/pack.js`, then `eslint *.js` inside `eslint/`. CI (Windows, Node 18) runs only `npm install` + `npm run lint`; unit tests never run in CI.
+- `npm run build` packs without linting. `npm run lint:fix` runs eslint with `--fix` over `plugin/js`.
+- Everything derives from the `<script src>` list in `plugin/popup.html`, in order: `pack.js` concatenates all non-vendor files into `eslint/packed.js` (the lint target) and zips `plugin/` into `eslint/WebToEpub<version>.{zip,xpi}`.
+- `eslint/packed.js`, `eslint/index.csv`, and the `.zip`/`.xpi` files are gitignored artifacts. Never edit them.
+- Judge success by exit code 0 plus written artifacts, not log text: pack output is async and interleaved, and the `Done in XXXs` ending mentioned in `readme.md` no longer exists.
 
-Success is signalled by output ending in `Wrote Zip to disk; Done in XXXs.` The `.zip`/`.xpi`/`packed.js`/`index.csv` files are gitignored build artifacts.
+## Tests
 
-## Dev commands
+- `npm test` only runs `http-server -o unitTest/Tests.html`. Tests are QUnit 1.19 in a browser: no Node runner, no headless setup.
+- Filter without editing HTML: open `.../unitTest/Tests.html?filter=<test name>` or `?module=<module name>`.
+- Test files use QUnit 1.19 globals (`module(...)`, `test(...)`, `QUnit.test(...)`) and load fixtures from `testdata/` with synchronous XHR, so they must be served over HTTP.
+- A new test file needs its own `<script src>` in `unitTest/Tests.html`, plus the parser base class it depends on.
+- Do not assume `npm run lint` covers tests: it lints only `packed.js`. `lint:fix` covers `plugin/js` but not `unitTest/`, and `plugin/js/ContentScript.js` is in neither (see below).
 
-- `npm install` — copies vendor libs (`zip.js`, `dompurify`) from `node_modules` into `plugin/` via the `postinstall` script. These copies are gitignored; tests/lint fail if they're missing.
-- `npm run lint` — pack + lint (the real build). Also used by CI.
-- `npm run build` — pack only, no lint.
-- `npm run lint:fix` — `eslint --config eslint/.eslintrc.js --fix plugin/js`.
-- `npm test` — serves `unitTest/Tests.html` over `http-server` and opens it in a browser. **QUnit tests run in a browser, not Node.** They require an http server (or Chrome/Firefox file-access flags) because tests use `XMLHttpRequest`/`localStorage`.
-- `npm run web-ext` — validates the packed Firefox `.xpi`.
-- `npm run release` — runs lint, then creates a GitHub release. Requires being on `master` (and master pushed to remote). Pass `pre` and/or `draft` args for prereleases/drafts.
+## Adding / changing a site parser
 
-## Adding a site parser (the main contributor task)
+- One `<Site>Parser.js` per site in `plugin/js/parsers/`. Self-register at top level: `parserFactory.register(host, () => new SiteParser())`. Duplicate hosts throw and `www.` is stripped; use `registerRule`/`registerUrlRule` for heuristic matching.
+- Register the file in two places: `plugin/popup.html` (all files; order is dependency order) and `unitTest/Tests.html` (smaller subset). A file missing from `popup.html` is neither linted nor packaged.
+- `plugin/js/parsers/experimental/` files are stripped from the packaged zip only. They *are* concatenated into `packed.js`, so lint does check them.
+- Base classes are `plugin/js/parsers/DefaultParser.js` and `plugin/js/parsers/WordpressBaseParser.js`; both extend `plugin/js/Parser.js`.
 
-One file per site under `plugin/js/parsers/` named `<Site>Parser.js`. To wire it in you must manually register it in **two** places, both of which are just `<script src>` lists:
+## Architecture (non-obvious bits)
 
-1. `plugin/popup.html` (all parsers)
-2. `unitTest/Tests.html` (only parsers you want tested — it's a smaller subset)
+- `plugin/popup.html` is the de-facto dependency graph. There is no module system: top-level classes/globals are shared through load order and concatenation.
+- `plugin/js/ContentScript.js` is a standalone injected script (via `Firefox.injectContentScript`/`chrome.scripting`) and is added to the zip explicitly, not through `popup.html`. Don't assume popup globals or imports are available there.
+- `parserFactory` is the singleton created at the bottom of `ParserFactory.js`; `main.js` is the popup entrypoint.
+- `plugin/js/debugging/FakeParser.js` is not referenced by any HTML. Add it temporarily to `popup.html` to exercise the UI with its fake, slow chapters.
 
-The parser registers itself by calling `parserFactory.register(hostName, constructor)` (or `registerRule`/`registerUrlRule` for heuristic matching). The `.eslintrc.js` `globals` block lists the project's shared globals; a new parser typically needs no new global unless it's referenced from `packed.js` context.
+## Lint conventions that differ from JS defaults
 
-`unitTest/Tests.html` has **no single-test runner** — it loads all test scripts at once. To isolate one test, comment out the others in `Tests.html`. HTML fixtures used by tests live in `testdata/`.
+`eslint/.eslintrc.js` extends `eslint:recommended`, then adds: 4-space indent, double quotes, required semicolons, `no-unused-vars`/`no-undef` as errors, `function(){}`/`function foo()` but `async () => {}`, and `no-redeclare` with `builtinGlobals: false`.
 
-## Lint conventions (differ from JS defaults)
+Because `npm run lint` checks one concatenated file, cross-file globals pass there; per-file `lint:fix` needs them listed in the `.eslintrc.js` `globals` block. `DOMPurify`/`zip` are readonly globals because `pack.js` excludes the vendor libs from `packed.js`.
 
-`eslint/.eslintrc.js` extends `eslint:recommended` plus:
-- 4-space indent, `"double"` quotes, semicolons required
-- `no-unused-vars` and `no-undef` are errors
-- `space-before-function-paren`: anonymous `never`, named `never`, asyncArrow `always` (i.e. `function(){}` but `async () => {}`)
-- `no-redeclare` with `builtinGlobals: false` (project relies on many shared globals across concatenated files)
+## Manifest, release, branches
 
-`DOMPurify` and `zip` are declared readonly globals because `pack.js` excludes the vendor libs from `packed.js`.
+- `plugin/manifest.json` is the only manifest (MV3). `pack.js` derives the Firefox MV2 manifest and strips Firefox-only keys for Chrome. Never add per-browser manifests.
+- Don't hand-bump `version`: `AutoRelease.yml` bumps it on pushes to `ExperimentalTabMode`, and the version names the artifacts.
+- CI watches `ExperimentalTabMode` (`CONTRIBUTING.md` says "ExperimentalTab", meaning this branch). `npm run release` requires `master` checked out and pushed to origin; `pre`/`draft` args produce prereleases/drafts.
+- Contributor checklist: add your name to `package.json` `contributors` and the `readme.md` Credits section; new behavior must be user-disableable and off by default.
 
-## Manifest / versioning
+## Where to read more
 
-- `plugin/manifest.json` is the single source of truth (MV3, Chrome-oriented). `pack.js` derives the Firefox MV2 manifest from it at pack time (`makeManifestForFirefox`) and strips Firefox-specific keys for Chrome (`makeManifestForChrome`). Edit only `manifest.json`; don't maintain separate manifests.
-- The `version` field names the output artifacts (`WebToEpub<version>.zip`/`.xpi`) and is bumped by CI.
-
-## Experimental parsers
-
-Script tags containing `/experimental/` (e.g. `js/parsers/experimental/Sbxh1Parser.js`) are **stripped from the packaged output** and from `packed.js`. They only run in dev, so lint/CI won't catch issues in them. A dev/debugging parser is at `plugin/js/debugging/FakeParser.js`.
-
-## Architecture map
-
-- `plugin/popup.html` — popup UI; lists every JS file to load (the de-facto dependency graph).
-- `plugin/js/main.js` — popup entrypoint.
-- `plugin/js/ParserFactory.js` — selects a parser by hostname (`parserFactory` singleton).
-- `plugin/js/Parser.js` — base parser; site parsers extend it (or `DefaultParser`/`WordpressBaseParser`).
-- `plugin/js/ContentScript.js` — injected into pages to scrape the DOM and send `ParseResults` back to the popup.
-- `plugin/js/EpubPacker.js`, `ImageCollector.js`, `HttpClient.js`, `Library.js` — EPUB generation, image/download handling, storage.
-
-## Branches
-
-- CI (`node.js.yml`, `AutoRelease.yml`) triggers on the `ExperimentalTabMode` branch; `CONTRIBUTING.md` also says to commit to it.
-- `eslint/release.js` hard-requires the `master` branch for full (non-prerelease) releases.
-
-## Contributor expectations
-
-`CONTRIBUTING.md` adds your name to the `contributors` array in `package.json` and the Credits section of `readme.md`. New behavior should be user-disableable and off by default (users dislike silent behavior changes).
+`readme.md` ("From Source" and "To run unit tests"), `CONTRIBUTING.md` (PR checklist), and the parser walkthrough in the GitHub wiki linked from `readme.md`.
