@@ -3,22 +3,51 @@
 {
   "name": "Node.js",
   // Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile
-  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-18-bookworm",
+  "dockerComposeFile": "../docker-compose.yml",
+  "service": "devcontainer",
+  "workspaceFolder": "/home/node/workspace/",
+  "shutdownAction": "stopCompose",
 
   // Features to add to the dev container. More info: https://containers.dev/features.
-  "features": {
-    "ghcr.io/sliekens/devcontainer-features/opencode:1": {}
-  }
+  "features": {},
 
   // Use 'forwardPorts' to make a list of ports inside the container available locally.
   // "forwardPorts": [],
 
   // Use 'postCreateCommand' to run commands after the container is created.
-  // "postCreateCommand": "yarn install",
+  "postCreateCommand": "bash $PWD/.devcontainer/post-script.sh",
 
   // Configure tool-specific properties.
   // "customizations": {},
 
   // Uncomment to connect as root instead. More info: https://aka.ms/dev-containers-non-root.
-  // "remoteUser": "root"
+  "remoteUser": "node",
+
+  "mounts": [
+    {
+      "type": "bind",
+      "source": "${localEnv:PWD}/",
+      "target": "/home/node/workspace/"
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.config/opencode/",
+      "target": "/home/node/.config/opencode/"
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.local/share/opencode/",
+      "target": "/home/node/.local/share/opencode/"
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.local/state/opencode/",
+      "target": "/home/node/.local/state/opencode/"
+    },
+    {
+      "type": "bind",
+      "source": "${localEnv:HOME}/.cache/opencode/",
+      "target": "/home/node/.cache/opencode/"
+    }
+  ]
 }

@@ -1,0 +1,6 @@
+services:
+  devcontainer:
+    image: mcr.microsoft.com/devcontainers/javascript-node:1-18-bookworm
+    command: sleep infinity
+    logging:
+      driver: local
