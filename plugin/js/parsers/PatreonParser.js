@@ -18,33 +18,41 @@ class PatreonParser extends Parser {
     }
 
     getCollectionLinks(dom) {
-        let getTitle = (e) => {
-            return [...e.querySelectorAll("span.LineClamp-module__N_eOMG__lineClamp1")]
-                .map(s => s.textContent.trim())
-                .join(" ");
+        // Patreon's generated CSS class names change often, so find posts
+        // by their /posts/ links and match classes by stable fragments only.
+        let getTitle = (link) => {
+            if (this.isCondensedView(dom)) {
+                let title = [...link.querySelectorAll("[class*='lineClamp1']")]
+                    .map(s => s.textContent.trim())
+                    .join(" ");
+                return title;
+            }
+            let heading = link.querySelector("h1, h2, h3, h4, [data-tag='post-title']");
+            let title = (heading ?? link).textContent.trim();
+            return title;
+        };
+        // Locked posts have an IconLock SVG inside the link or its row.
+        let isLocked = (link) => {
+            let row = link.parentElement;
+            return (link.querySelector("svg[data-tag='IconLock']") !== null)
+                || ((row !== null) && (row.querySelector("svg[data-tag='IconLock']") !== null));
         };
 
-        if (this.isCondensedView(dom))
-        {
-            let getLink = (e) => {
-                return e.querySelector("a");
-            };
-            // The SVG check skips all locked chapters.
-            let linksContainer = [...dom.querySelectorAll("div.ListPost-module__d2AM5a__listPost:not(:has(svg[data-tag='IconLock']))")];
-            return linksContainer.map(linkContainer => {
-                return {
-                    sourceUrl: getLink(linkContainer).href,
-                    title: getTitle(linkContainer),
-                };
-            });
+        let seen = new Set();
+        let chapters = [];
+        for (let link of dom.querySelectorAll("a[href*='/posts/']")) {
+            let url = link.href;
+            if (url.includes("#") || seen.has(url) || isLocked(link)) {
+                continue;
+            }
+            let title = getTitle(link);
+            if (title === "") {
+                continue;
+            }
+            seen.add(url);
+            chapters.push({ sourceUrl: url, title: title });
         }
-        
-        // The SVG check skips all locked chapters.
-        let links = [...dom.querySelectorAll("a.CollectionPostList-module__IhO0fW__gridCard:not(:has(svg[data-tag='IconLock']))")];
-        return links.map(link => ({
-            sourceUrl: link.href,
-            title: getTitle(link),
-        }));
+        return chapters;
     }
 
     cardToChapter(card) {
@@ -73,16 +81,85 @@ class PatreonParser extends Parser {
         let xhr = await HttpClient.wrapFetch(url);
         let postContent = xhr.responseXML.querySelector("div.patreon-post-content");
         if (postContent !== null) {
+            let title = xhr.responseXML.querySelector("h1[data-tag='post-title']")
+                || xhr.responseXML.querySelector("h1");
             return this.jsonToHtml({
-                title: xhr.responseXML.querySelector("h1[data-tag='post-title']").textContent,
+                title: title?.textContent.trim() || xhr.responseXML.title || url,
                 content: postContent.innerHTML
             }, url);
         }
-        let script = xhr.responseXML.querySelector("script#__NEXT_DATA__").textContent;
-        let json = JSON.parse(script);
-        let envelope = json.props.pageProps.bootstrapEnvelope;
+        return this.jsonToHtml(PatreonParser.findPostAttributes(xhr.responseXML), url);
+    }
+
+    static findPostAttributes(dom) {
+        let script = dom.querySelector("script#__NEXT_DATA__");
+        if (script !== null) {
+            let envelope = JSON.parse(script.textContent).props.pageProps.bootstrapEnvelope;
+            return PatreonParser.envelopeToPostAttributes(envelope);
+        }
+        return PatreonParser.findPostAttributesInFlightData(dom);
+    }
+
+    static envelopeToPostAttributes(envelope) {
         let bootstrap = envelope.bootstrap || envelope.pageBootstrap;
-        return this.jsonToHtml(bootstrap.post.data.attributes, url);
+        return bootstrap.post.data.attributes;
+    }
+
+    // Pages built with Next.js App Router no longer have __NEXT_DATA__.
+    // Instead, data is streamed as React Server Components "flight" data
+    // via inline <script>self.__next_f.push([1,"..."])</script> calls.
+    static findPostAttributesInFlightData(dom) {
+        let flight = PatreonParser.extractFlightData(dom);
+        let envelope = util.locateAndExtractJson(flight, "\"bootstrapEnvelope\":");
+        if (envelope === null) {
+            throw new Error("Could not find post data in Patreon page");
+        }
+        let attributes = PatreonParser.envelopeToPostAttributes(envelope);
+        for (let field of ["content", "content_json_string"]) {
+            attributes[field] = PatreonParser.resolveFlightReference(flight, attributes[field]);
+        }
+        return attributes;
+    }
+
+    static extractFlightData(dom) {
+        let startString = "self.__next_f.push(";
+        return [...dom.querySelectorAll("script")]
+            .map(el => el.textContent.trim())
+            .filter(text => text.startsWith(startString))
+            .map(text => {
+                try {
+                    return JSON.parse(text.slice(startString.length, text.lastIndexOf(")")));
+                } catch {
+                    return null;
+                }
+            })
+            .filter(chunk => chunk?.[0] === 1 && typeof chunk[1] === "string")
+            .map(chunk => chunk[1])
+            .join("");
+    }
+
+    // Large strings are sent as separate "text" rows, e.g. "6e:T757d,<text>"
+    // and referenced as "$6e". Row length is hex count of UTF-8 bytes.
+    static resolveFlightReference(flight, value) {
+        if (typeof value !== "string" || !value.startsWith("$")) {
+            return value;
+        }
+        if (value.startsWith("$$")) {
+            return value.substring(1);
+        }
+        let match = new RegExp("(^|\n)" + value.substring(1) + ":T([0-9a-f]+),").exec(flight);
+        if (match === null) {
+            return value;
+        }
+        let start = match.index + match[0].length;
+        let byteCount = parseInt(match[2], 16);
+        let end = start;
+        while ((0 < byteCount) && (end < flight.length)) {
+            let codePoint = flight.codePointAt(end);
+            byteCount -= (codePoint < 0x80) ? 1 : (codePoint < 0x800) ? 2 : (codePoint < 0x10000) ? 3 : 4;
+            end += (0xFFFF < codePoint) ? 2 : 1;
+        }
+        return flight.substring(start, end);
     }
 
     jsonToHtml(json, url) {
