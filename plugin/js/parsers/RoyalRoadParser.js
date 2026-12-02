@@ -21,20 +21,36 @@ class RoyalRoadParser extends Parser {
         // variant is the full chapter list embedded as a `window.chapters = [...]`
         // JSON array (each entry has id/title/slug/url). Parse that first
         // (redesign-proof); fall back to scraping the old table for legacy pages.
-        let tocHtml = await HttpClient.fetchText(dom.baseURI);
+        let options = {
+            parser: this
+        };
+        let tocUrl = RoyalRoadParser.fictionUrl(dom.baseURI);
+        let tocHtml = await HttpClient.fetchText(tocUrl, options);
         let tocDoc = new DOMParser().parseFromString(tocHtml, "text/html");
+        util.setBaseTag(tocUrl, tocDoc);
         // Capture book metadata (description + genres) from the raw page now — the DOM
         // the parser later sees has its <script> tags stripped and, on the redesign, no
         // JSON-LD at all, so the full description must be scraped here. Stash it on the
         // (shared) first-page DOM so the metadata and information-page code can read it.
         dom.royalRoadBookMeta = RoyalRoadParser.extractBookMeta(tocHtml, tocDoc);
-        let fromJson = RoyalRoadParser.chaptersFromWindowChapters(tocHtml, dom.baseURI);
+        let fromJson = RoyalRoadParser.chaptersFromWindowChapters(tocHtml, tocUrl);
         if (0 < fromJson.length) {
             return fromJson;
         }
         // fallback: legacy server-rendered table (reuse the parse above)
         let table = tocDoc.querySelector("table#chapters");
         return util.hyperlinksToChapterList(table);
+    }
+
+    static fictionUrl(url) {
+        let fictionUrl = new URL(url);
+        let match = fictionUrl.pathname.match(/^(\/fiction\/\d+(?:\/[^/]+)?)(?:\/chapter\/\d+(?:\/[^/]*)?)\/?$/i);
+        if (match !== null) {
+            fictionUrl.pathname = match[1];
+            fictionUrl.search = "";
+            fictionUrl.hash = "";
+        }
+        return fictionUrl.href;
     }
 
     // Extract the chapter list from the page's `window.chapters = [...]` JSON blob.
@@ -390,5 +406,33 @@ class RoyalRoadParser extends Parser {
         }
         // legacy fallback
         return [...dom.querySelectorAll("div.fic-title, div.fiction-info div.portlet.row")];
+    }
+
+    async fetchChapter(url) {
+        let options = {
+            parser: this
+        };
+        return (await HttpClient.wrapFetch(url, options)).responseXML;
+    }
+
+    isCustomError(response) {
+        let tocDoc = new DOMParser().parseFromString(response, "text/html");
+        if (tocDoc?.title == "Making sure you're not a bot!") {
+            return true;
+        }
+        return false;
+    }
+
+    setCustomErrorResponse(url, wrapOptions, checkedresponse) {
+        let tocDoc = new DOMParser().parseFromString(checkedresponse, "text/html");
+        if (tocDoc?.title == "Making sure you're not a bot!") {
+            let newresp = {};
+            newresp.url = url;
+            newresp.wrapOptions = wrapOptions;
+            newresp.response = {};
+            newresp.response.url = url;
+            newresp.response.status = 403;
+            return newresp;
+        }
     }
 }
